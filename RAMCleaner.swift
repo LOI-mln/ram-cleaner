@@ -96,6 +96,13 @@ private func bsdInfo(_ pid: pid_t) -> proc_bsdinfo? {
     return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, size) == size ? bsd : nil
 }
 
+func formatAge(since start: UInt64) -> String {
+    let secs = max(0, Int(Date().timeIntervalSince1970) - Int(start))
+    if secs >= 86_400 { return "\(secs / 86_400) j" }
+    if secs >= 3_600 { return "\(secs / 3_600) h" }
+    return "\(max(1, secs / 60)) min"
+}
+
 /// Processus de l'utilisateur, regroupés par application, triés par mémoire.
 func topProcesses(limit: Int) -> [ProcGroup] {
     let me = getpid()
@@ -116,7 +123,12 @@ func topProcesses(limit: Int) -> [ProcGroup] {
         let key: String
         var g: ProcGroup
 
-        if let r = path.range(of: ".app/") {
+        if path.contains("/claude/versions/"), exe.first?.isNumber == true {
+            // Claude Code en terminal : le binaire porte le numéro de version.
+            key = "pid:\(pid)"
+            g = ProcGroup(id: key, name: "Claude Code \(exe)")
+            g.detail = "terminal · ouverte depuis \(formatAge(since: bsd.pbi_start_tvsec))"
+        } else if let r = path.range(of: ".app/") {
             let bundle = String(path[..<r.upperBound].dropLast())
             key = bundle
             if let existing = groups[key] {
