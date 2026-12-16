@@ -168,7 +168,7 @@ func topProcesses(limit: Int) -> [ProcGroup] {
 
 func fmt(_ bytes: UInt64) -> String {
     let gb = Double(bytes) / 1_073_741_824
-    let s = gb >= 1
+    let s = gb >= 0.9995 / 1.024 // dès 1000 Mo, on passe en Go
         ? String(format: "%.1f Go", gb)
         : String(format: "%.0f Mo", Double(bytes) / 1_048_576)
     return s.replacingOccurrences(of: ".", with: ",")
