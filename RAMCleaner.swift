@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import Darwin
 
@@ -161,15 +162,246 @@ func fmt(_ bytes: UInt64) -> String {
     return s.replacingOccurrences(of: ".", with: ",")
 }
 
+// MARK: - Modèle
+
+@MainActor
+final class Model: ObservableObject {
+    @Published var mem = readMemStats()
+    @Published var procs: [ProcGroup] = []
+    private var timer: Timer?
+
+    func start() {
+        guard timer == nil else { return }
+        refresh()
+        let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func refresh() {
+        mem = readMemStats()
+        procs = topProcesses(limit: 10)
+    }
+
+    func quit(_ g: ProcGroup) {
+        if let app = g.app {
+            app.terminate() // fermeture propre : l'app peut proposer d'enregistrer
+        } else {
+            for pid in g.pids { kill(pid, SIGTERM) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.refresh() }
+    }
+}
+
+// MARK: - Interface
+
+private let panelWidth: CGFloat = 340
+
+struct MemoryBar: View {
+    let mem: MemStats
+    var body: some View {
+        let parts: [(UInt64, Color)] = [
+            (mem.app, .blue), (mem.wired, .orange), (mem.compressed, .purple), (mem.cached, .gray.opacity(0.45)),
+        ]
+        HStack(spacing: 1) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                Rectangle()
+                    .fill(part.1)
+                    .frame(width: max(0, panelWidth * CGFloat(Double(part.0) / Double(max(mem.total, 1))) - 1))
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(width: panelWidth, height: 10)
+        .background(Color.primary.opacity(0.08))
+        .clipShape(Capsule())
+    }
+}
+
+struct LegendItem: View {
+    let color: Color
+    let label: String
+    let value: UInt64
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label).foregroundStyle(.secondary)
+            Spacer(minLength: 2)
+            Text(fmt(value)).monospacedDigit()
+        }
+        .font(.system(size: 11))
+    }
+}
+
+struct ProcRow: View {
+    let g: ProcGroup
+    let onQuit: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Group {
+                if let icon = g.icon {
+                    Image(nsImage: icon).resizable()
+                } else {
+                    Image(systemName: "terminal")
+                        .resizable().scaledToFit().padding(4)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 22, height: 22)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(g.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                if !g.detail.isEmpty {
+                    Text(g.detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Text(fmt(g.bytes)).font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
+
+            Button {
+                if confirming {
+                    confirming = false
+                    onQuit()
+                } else {
+                    confirming = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { confirming = false }
+                }
+            } label: {
+                Text(confirming ? "Sûr ?" : "Quitter")
+                    .font(.system(size: 11))
+                    .foregroundStyle(confirming ? Color.red : Color.primary)
+                    .frame(width: 46)
+            }
+            .controlSize(.small)
+            .opacity(g.canQuit ? 1 : 0)
+            .disabled(!g.canQuit)
+        }
+        .frame(height: 30)
+    }
+}
+
+struct ContentView: View {
+    @ObservedObject var model: Model
+
+    private var pressure: (String, Color) {
+        switch model.mem.pressure {
+        case 4: return ("Pression critique", .red)
+        case 2: return ("Pression élevée", .orange)
+        default: return ("Pression normale", .green)
+        }
+    }
+
+    var body: some View {
+        let mem = model.mem
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(fmt(mem.used)).font(.system(size: 26, weight: .semibold)).monospacedDigit()
+                Text("sur \(fmt(mem.total))").font(.system(size: 13)).foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 5) {
+                    Circle().fill(pressure.1).frame(width: 8, height: 8)
+                    Text(pressure.0).font(.system(size: 11))
+                }
+            }
+
+            MemoryBar(mem: mem)
+
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 5) {
+                GridRow {
+                    LegendItem(color: .blue, label: "Apps", value: mem.app)
+                    LegendItem(color: .orange, label: "Système", value: mem.wired)
+                }
+                GridRow {
+                    LegendItem(color: .purple, label: "Compressée", value: mem.compressed)
+                    LegendItem(color: .gray.opacity(0.6), label: "Cache", value: mem.cached)
+                }
+                GridRow {
+                    LegendItem(color: .clear, label: "Swap utilisé", value: mem.swapUsed)
+                    Color.clear.frame(height: 1)
+                }
+            }
+
+            Divider()
+
+            Text("CE QUI CONSOMME LE PLUS")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 2) {
+                ForEach(model.procs) { g in
+                    ProcRow(g: g) { model.quit(g) }
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Fermer l'app") { NSApp.terminate(nil) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(width: panelWidth + 28)
+        .onAppear { model.start() }
+    }
+}
+
+@MainActor
+func writePNG<V: View>(_ view: V, scale: CGFloat, to path: String) {
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = scale
+    if let img = renderer.nsImage, let tiff = img.tiffRepresentation,
+       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+        try? png.write(to: URL(fileURLWithPath: path))
+    }
+}
+
+struct RAMCleanerApp: App {
+    @StateObject private var model = Model()
+
+    var body: some Scene {
+        MenuBarExtra {
+            ContentView(model: model)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "memorychip")
+                Text("\(Int((model.mem.usedFraction * 100).rounded())) %")
+            }
+            .onAppear { model.start() }
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
 // MARK: - Entrée
 
 @main
 enum Main {
+    @MainActor
     static func main() {
-        let m = readMemStats()
-        print("Utilisée \(fmt(m.used)) / \(fmt(m.total))  apps=\(fmt(m.app)) système=\(fmt(m.wired)) compressée=\(fmt(m.compressed)) cache=\(fmt(m.cached)) swap=\(fmt(m.swapUsed)) pression=\(m.pressure)")
-        for g in topProcesses(limit: 15) {
-            print("\(fmt(g.bytes))\t\(g.name)\t\(g.detail)\t\(g.canQuit ? "" : "[système]")")
+        let args = CommandLine.arguments
+        if args.contains("--dump") {
+            let m = readMemStats()
+            print("Utilisée \(fmt(m.used)) / \(fmt(m.total))  apps=\(fmt(m.app)) système=\(fmt(m.wired)) compressée=\(fmt(m.compressed)) cache=\(fmt(m.cached)) swap=\(fmt(m.swapUsed)) pression=\(m.pressure)")
+            for g in topProcesses(limit: 15) {
+                print("\(fmt(g.bytes))\t\(g.name)\t\(g.detail)\t\(g.canQuit ? "" : "[système]")")
+            }
+            return
         }
+        if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
+            let model = Model()
+            model.refresh()
+            writePNG(ContentView(model: model)
+                .background(Color(nsColor: .windowBackgroundColor))
+                .environment(\.colorScheme, .dark), scale: 2, to: args[i + 1])
+            return
+        }
+        RAMCleanerApp.main()
     }
 }
