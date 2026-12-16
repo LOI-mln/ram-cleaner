@@ -63,17 +63,11 @@ struct ProcGroup: Identifiable {
     var icon: NSImage?
     var app: NSRunningApplication?
     var canQuit = true
+    /// Appartient à un autre utilisateur (root, _windowserver…) : visible, mais pas à nous de le quitter.
+    var isSystem = false
 }
 
 private var iconCache: [String: NSImage] = [:]
-
-private func allPids() -> [pid_t] {
-    let n = proc_listallpids(nil, 0)
-    guard n > 0 else { return [] }
-    var pids = [pid_t](repeating: 0, count: Int(n) + 128)
-    let got = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-    return pids.prefix(Int(max(got, 0))).filter { $0 > 0 }
-}
 
 private func footprint(_ pid: pid_t) -> UInt64? {
     var ri = rusage_info_v4()
@@ -83,6 +77,34 @@ private func footprint(_ pid: pid_t) -> UInt64? {
         }
     }
     return r == 0 ? ri.ri_phys_footprint : nil
+}
+
+/// Ce que `ps` sait de chaque processus. C'est le seul moyen de voir ceux des autres
+/// utilisateurs (root, WindowServer…) sans droits administrateur.
+private struct PsEntry {
+    let pid: pid_t
+    let uid: uid_t
+    let resident: UInt64
+    let path: String
+}
+
+private func psEntries() -> [PsEntry] {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/ps")
+    p.arguments = ["-axo", "pid=,uid=,rss=,comm="]
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return [] }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line in
+        // Le chemin vient en dernier et peut contenir des espaces.
+        let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+        guard fields.count == 4, let pid = pid_t(fields[0]), let uid = uid_t(fields[1]),
+              let kb = UInt64(fields[2]) else { return nil }
+        return PsEntry(pid: pid, uid: uid, resident: kb * 1024, path: String(fields[3]))
+    }
 }
 
 private func execPath(_ pid: pid_t) -> String? {
@@ -104,49 +126,71 @@ func formatAge(since start: UInt64) -> String {
 }
 
 /// Processus de l'utilisateur, regroupés par application, triés par mémoire.
-func topProcesses(limit: Int) -> [ProcGroup] {
+/// Tous les processus de la machine, regroupés par application, du plus gourmand au plus léger.
+func allProcesses() -> [ProcGroup] {
     let me = getpid()
     let uid = getuid()
+    var appByPid: [pid_t: NSRunningApplication] = [:]
     var appByPath: [String: NSRunningApplication] = [:]
-    for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular {
-        if let p = a.bundleURL?.path { appByPath[p] = a }
+    for a in NSWorkspace.shared.runningApplications {
+        appByPid[a.processIdentifier] = a
+        if a.activationPolicy == .regular, let p = a.bundleURL?.path { appByPath[p] = a }
     }
 
     var groups: [String: ProcGroup] = [:]
-    for pid in allPids() where pid != me {
-        guard let bsd = bsdInfo(pid), bsd.pbi_uid == uid,
-              let bytes = footprint(pid), bytes > 0,
-              let path = execPath(pid) else { continue }
+    for entry in psEntries() where entry.pid != me && entry.pid != 0 {
+        let pid = entry.pid
+        let mine = entry.uid == uid
+        // L'empreinte mémoire et le chemin exact ne sont lisibles que pour nos propres processus.
+        let path = (mine ? execPath(pid) : nil) ?? entry.path
+        let bytes = (mine ? footprint(pid) : nil) ?? entry.resident
+        guard bytes > 0 else { continue }
         let exe = (path as NSString).lastPathComponent
         if exe == "loginwindow" { continue }
+
+        // Le chemin du binaire peut mentir (les navigateurs Chromium tournent depuis une
+        // copie temporaire) : on fait d'abord confiance à ce que macOS sait de l'app.
+        var bundle: String?
+        if let p = appByPid[pid]?.bundleURL?.path, p.hasSuffix(".app") {
+            bundle = p
+        } else if let r = path.range(of: ".app/") {
+            bundle = String(path[..<r.upperBound].dropLast())
+        }
 
         let key: String
         var g: ProcGroup
 
-        if path.contains("/claude/versions/"), exe.first?.isNumber == true {
+        if mine, path.contains("/claude/versions/"), exe.first?.isNumber == true {
             // Claude Code en terminal : le binaire porte le numéro de version.
             key = "pid:\(pid)"
             g = ProcGroup(id: key, name: "Claude Code \(exe)")
-            g.detail = "terminal · ouverte depuis \(formatAge(since: bsd.pbi_start_tvsec))"
-        } else if let r = path.range(of: ".app/") {
-            let bundle = String(path[..<r.upperBound].dropLast())
-            key = bundle
+            if let bsd = bsdInfo(pid) {
+                g.detail = "terminal · ouverte depuis \(formatAge(since: bsd.pbi_start_tvsec))"
+            }
+        } else if let bundle {
+            key = (mine ? "" : "sys:") + bundle
             if let existing = groups[key] {
                 g = existing
             } else {
                 var name = ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
                 if bundle.contains("/Claude/claude-code") { name = "Claude Code (app Claude)" }
                 g = ProcGroup(id: key, name: name)
-                g.app = appByPath[bundle]
+                if mine { g.app = appByPath[bundle] }
                 if iconCache[bundle] == nil { iconCache[bundle] = NSWorkspace.shared.icon(forFile: bundle) }
                 g.icon = iconCache[bundle]
             }
-        } else {
+        } else if mine {
             key = "pid:\(pid)"
             g = ProcGroup(id: key, name: exe)
+        } else {
+            key = "sys:\(exe)"
+            g = groups[key] ?? ProcGroup(id: key, name: exe)
         }
 
-        if path.hasPrefix("/System/") || path.hasPrefix("/usr/libexec/") || path.hasPrefix("/usr/sbin/") {
+        if !mine {
+            g.isSystem = true
+            g.canQuit = false
+        } else if path.hasPrefix("/System/") || path.hasPrefix("/usr/libexec/") || path.hasPrefix("/usr/sbin/") {
             g.canQuit = false
         }
         g.bytes += bytes
@@ -155,11 +199,15 @@ func topProcesses(limit: Int) -> [ProcGroup] {
     }
 
     return groups.values
-        .sorted { $0.bytes > $1.bytes }
-        .prefix(limit)
+        .sorted { $0.bytes != $1.bytes ? $0.bytes > $1.bytes : $0.id < $1.id }
         .map { g in
             var g = g
-            if g.detail.isEmpty, g.pids.count > 1 { g.detail = "\(g.pids.count) processus" }
+            if g.detail.isEmpty {
+                var parts: [String] = []
+                if g.isSystem { parts.append("service système") }
+                if g.pids.count > 1 { parts.append("\(g.pids.count) processus") }
+                g.detail = parts.joined(separator: " · ")
+            }
             return g
         }
 }
@@ -180,6 +228,7 @@ func fmt(_ bytes: UInt64) -> String {
 final class Model: ObservableObject {
     @Published var mem = readMemStats()
     @Published var procs: [ProcGroup] = []
+    @Published var showAll = false
     @Published var purging = false
     @Published var message: String?
     private var timer: Timer?
@@ -196,7 +245,7 @@ final class Model: ObservableObject {
 
     func refresh() {
         mem = readMemStats()
-        procs = topProcesses(limit: 10)
+        procs = allProcesses()
     }
 
     func quit(_ g: ProcGroup) {
@@ -233,6 +282,11 @@ final class Model: ObservableObject {
                 } else {
                     self.message = "Purge annulée"
                 }
+                // Le cache se remplit à nouveau tout seul : le chiffre ne reste pas vrai longtemps.
+                let shown = self.message
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                    if self.message == shown { self.message = nil }
+                }
             }
         }
     }
@@ -241,6 +295,9 @@ final class Model: ObservableObject {
 // MARK: - Interface
 
 private let panelWidth: CGFloat = 340
+private let rowHeight: CGFloat = 30
+private let rowSpacing: CGFloat = 2
+private let shortListCount = 10
 
 struct MemoryBar: View {
     let mem: MemStats
@@ -322,7 +379,7 @@ struct ProcRow: View {
             .opacity(g.canQuit ? 1 : 0)
             .disabled(!g.canQuit)
         }
-        .frame(height: 30)
+        .frame(height: rowHeight)
     }
 }
 
@@ -335,6 +392,10 @@ struct ContentView: View {
         case 2: return ("Pression élevée", .orange)
         default: return ("Pression normale", .green)
         }
+    }
+
+    private var listHeight: CGFloat {
+        CGFloat(shortListCount) * rowHeight + CGFloat(shortListCount - 1) * rowSpacing
     }
 
     var body: some View {
@@ -369,14 +430,54 @@ struct ContentView: View {
 
             Divider()
 
-            Text("CE QUI CONSOMME LE PLUS")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text("CE QUI CONSOMME LE PLUS")
+                    .font(.system(size: 10, weight: .semibold))
+                Spacer()
+                Text("\(model.procs.reduce(0) { $0 + $1.pids.count }) processus")
+                    .font(.system(size: 10))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.secondary)
 
-            VStack(spacing: 2) {
-                ForEach(model.procs) { g in
-                    ProcRow(g: g) { model.quit(g) }
+            if model.showAll {
+                ScrollView {
+                    LazyVStack(spacing: rowSpacing) {
+                        ForEach(model.procs) { g in
+                            ProcRow(g: g) { model.quit(g) }
+                        }
+                    }
                 }
+                .frame(height: listHeight)
+            } else {
+                VStack(spacing: rowSpacing) {
+                    ForEach(model.procs.prefix(shortListCount)) { g in
+                        ProcRow(g: g) { model.quit(g) }
+                    }
+                }
+            }
+
+            // Le haut de la liste ne montre qu'une partie de la mémoire : le reste est ici.
+            let rest = model.procs.dropFirst(shortListCount)
+            if !rest.isEmpty {
+                Button {
+                    model.showAll.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: model.showAll ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(model.showAll
+                             ? "Réduire la liste"
+                             : "\(rest.count) autres · \(fmt(rest.reduce(0) { $0 + $1.bytes }))")
+                            .monospacedDigit()
+                        Spacer()
+                        if !model.showAll { Text("Tout afficher") }
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
 
             Divider()
@@ -388,15 +489,17 @@ struct ContentView: View {
                     Label(model.purging ? "Purge en cours…" : "Purger le cache", systemImage: "sparkles")
                 }
                 .disabled(model.purging)
+                .fixedSize()
 
                 if let message = model.message {
                     Text(message).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 Button("Fermer l'app") { NSApp.terminate(nil) }
                     .buttonStyle(.plain)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
             }
         }
         .padding(14)
@@ -509,8 +612,14 @@ enum Main {
         if args.contains("--dump") {
             let m = readMemStats()
             print("Utilisée \(fmt(m.used)) / \(fmt(m.total))  apps=\(fmt(m.app)) système=\(fmt(m.wired)) compressée=\(fmt(m.compressed)) cache=\(fmt(m.cached)) swap=\(fmt(m.swapUsed)) pression=\(m.pressure)")
-            for g in topProcesses(limit: 15) {
-                print("\(fmt(g.bytes))\t\(g.name)\t\(g.detail)\t\(g.canQuit ? "" : "[système]")")
+            let all = allProcesses()
+            let mine = all.filter { !$0.isSystem }, system = all.filter { $0.isSystem }
+            let sum: ([ProcGroup]) -> String = { fmt($0.reduce(0) { $0 + $1.bytes }) }
+            let count: ([ProcGroup]) -> Int = { $0.reduce(0) { $0 + $1.pids.count } }
+            print("Mes processus : \(sum(mine)) (\(count(mine)))  services système : \(sum(system)) (\(count(system)))")
+            print("Les \(shortListCount) premiers : \(sum(Array(all.prefix(shortListCount))))  les \(max(all.count - shortListCount, 0)) autres : \(sum(Array(all.dropFirst(shortListCount))))")
+            for g in all.prefix(25) {
+                print("\(fmt(g.bytes))\t\(g.name)\t\(g.detail)\t\(g.canQuit ? "" : "[non quittable]")")
             }
             return
         }

@@ -14,6 +14,9 @@ Tout tient dans un seul fichier Swift (SwiftUI), sans dépendance ni projet Xcod
 - **Les 10 plus gros consommateurs**, regroupés par application, avec un bouton
   « Quitter » à confirmation. Les apps sont fermées proprement, elles peuvent
   donc proposer d'enregistrer.
+- **Tout le reste aussi** : une ligne résume ce que pèsent les autres processus
+  et « Tout afficher » déplie la liste complète. Les services système (root,
+  WindowServer…) y figurent, sans bouton « Quitter ».
 - **Sessions Claude Code en terminal** reconnues et affichées avec leur version
   et leur âge, au lieu d'un simple numéro comme `2.1.330`.
 - **Purge du cache** via la commande `purge` de macOS (le mot de passe
@@ -46,6 +49,6 @@ Le binaire `RAM Cleaner.app/Contents/MacOS/RAMCleaner` accepte :
 
 | Option | Effet |
 | --- | --- |
-| `--dump` | affiche l'état mémoire et les 15 plus gros processus dans le terminal |
+| `--dump` | affiche l'état mémoire, les totaux et les 25 plus gros processus dans le terminal |
 | `--snapshot fichier.png` | enregistre une image de l'interface |
 | `--icon fichier.png` | enregistre le logo en 1024 × 1024 |
