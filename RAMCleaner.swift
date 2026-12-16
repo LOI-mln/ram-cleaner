@@ -439,6 +439,7 @@ struct RAMCleanerApp: App {
             ContentView(model: model)
         }
         .windowResizability(.contentSize)
+        .windowLevel(.floating) // reste au-dessus des fenêtres en mosaïque (yabai)
 
         MenuBarExtra {
             ContentView(model: model)
