@@ -405,18 +405,89 @@ struct ContentView: View {
     }
 }
 
+// MARK: - Logo (une barrette de RAM qui brille)
+
+/// Étoile à quatre branches.
+struct Sparkle: Shape {
+    func path(in r: CGRect) -> Path {
+        let c = CGPoint(x: r.midX, y: r.midY)
+        let tips = [
+            CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.maxX, y: r.midY),
+            CGPoint(x: r.midX, y: r.maxY), CGPoint(x: r.minX, y: r.midY),
+        ]
+        var p = Path()
+        p.move(to: tips[0])
+        for i in 1...4 {
+            let a = tips[(i - 1) % 4], b = tips[i % 4]
+            let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            p.addQuadCurve(to: b, control: CGPoint(x: c.x + (mid.x - c.x) * 0.16, y: c.y + (mid.y - c.y) * 0.16))
+        }
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct RamStick: View {
+    var body: some View {
+        ZStack(alignment: .top) {
+            // Contacts dorés, avec le détrompeur
+            HStack(spacing: 10) {
+                ForEach(0..<15, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color(red: 1, green: 0.84, blue: 0.35), Color(red: 0.96, green: 0.62, blue: 0.1)],
+                            startPoint: .top, endPoint: .bottom))
+                        .frame(width: 24, height: 64)
+                        .opacity(i == 9 ? 0 : 1)
+                }
+            }
+            .offset(y: 200)
+
+            RoundedRectangle(cornerRadius: 32, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [.white, Color(red: 0.86, green: 0.9, blue: 1)],
+                    startPoint: .top, endPoint: .bottom))
+                .frame(width: 580, height: 230)
+
+            HStack(spacing: 30) {
+                ForEach(0..<4, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color(red: 0.24, green: 0.22, blue: 0.62), Color(red: 0.14, green: 0.12, blue: 0.42)],
+                            startPoint: .top, endPoint: .bottom))
+                        .frame(width: 100, height: 122)
+                }
+            }
+            .offset(y: 46)
+        }
+        .frame(width: 580, height: 270, alignment: .top)
+    }
+}
+
 struct IconView: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 185, style: .continuous)
                 .fill(LinearGradient(
-                    colors: [Color(red: 0.25, green: 0.58, blue: 1), Color(red: 0.42, green: 0.26, blue: 0.9)],
-                    startPoint: .top, endPoint: .bottom))
-                .frame(width: 824, height: 824)
-            Image(systemName: "memorychip")
-                .font(.system(size: 430, weight: .medium))
-                .foregroundStyle(.white)
+                    colors: [Color(red: 0.2, green: 0.62, blue: 1), Color(red: 0.4, green: 0.2, blue: 0.88)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            // Reflet doux en haut
+            RoundedRectangle(cornerRadius: 185, style: .continuous)
+                .fill(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center))
+
+            RamStick()
+                .rotationEffect(.degrees(-16))
+                .shadow(color: Color(red: 0.1, green: 0.05, blue: 0.35).opacity(0.45), radius: 28, y: 22)
+                .offset(x: -22, y: 78)
+
+            Sparkle().fill(.white)
+                .frame(width: 210, height: 210).offset(x: 222, y: -252)
+            Sparkle().fill(.white.opacity(0.9))
+                .frame(width: 96, height: 96).offset(x: 62, y: -292)
+            Sparkle().fill(.white.opacity(0.8))
+                .frame(width: 64, height: 64).offset(x: -300, y: -130)
         }
+        .frame(width: 824, height: 824)
         .frame(width: 1024, height: 1024)
     }
 }
