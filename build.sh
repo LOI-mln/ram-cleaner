@@ -42,3 +42,14 @@ EOF
 
 codesign --force --sign - "$APP"
 echo "OK : $APP"
+
+# "./build.sh install" : remplace la version du dossier Applications et la relance.
+if [[ "${1:-}" == "install" ]]; then
+    DEST="/Applications/$APP"
+    pkill -f "$APP/Contents/MacOS/RAMCleaner$" || true
+    rm -rf "$DEST"
+    ditto "$APP" "$DEST"
+    rm -rf "$APP"
+    open "$DEST"
+    echo "Installée : $DEST"
+fi
