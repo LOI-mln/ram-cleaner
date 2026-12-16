@@ -405,6 +405,22 @@ struct ContentView: View {
     }
 }
 
+struct IconView: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 185, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color(red: 0.25, green: 0.58, blue: 1), Color(red: 0.42, green: 0.26, blue: 0.9)],
+                    startPoint: .top, endPoint: .bottom))
+                .frame(width: 824, height: 824)
+            Image(systemName: "memorychip")
+                .font(.system(size: 430, weight: .medium))
+                .foregroundStyle(.white)
+        }
+        .frame(width: 1024, height: 1024)
+    }
+}
+
 @MainActor
 func writePNG<V: View>(_ view: V, scale: CGFloat, to path: String) {
     let renderer = ImageRenderer(content: view)
@@ -419,6 +435,11 @@ struct RAMCleanerApp: App {
     @StateObject private var model = Model()
 
     var body: some Scene {
+        Window("RAM Cleaner", id: "main") {
+            ContentView(model: model)
+        }
+        .windowResizability(.contentSize)
+
         MenuBarExtra {
             ContentView(model: model)
         } label: {
@@ -453,6 +474,10 @@ enum Main {
             writePNG(ContentView(model: model)
                 .background(Color(nsColor: .windowBackgroundColor))
                 .environment(\.colorScheme, .dark), scale: 2, to: args[i + 1])
+            return
+        }
+        if let i = args.firstIndex(of: "--icon"), i + 1 < args.count {
+            writePNG(IconView(), scale: 1, to: args[i + 1])
             return
         }
         RAMCleanerApp.main()
