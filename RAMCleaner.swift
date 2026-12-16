@@ -168,6 +168,8 @@ func fmt(_ bytes: UInt64) -> String {
 final class Model: ObservableObject {
     @Published var mem = readMemStats()
     @Published var procs: [ProcGroup] = []
+    @Published var purging = false
+    @Published var message: String?
     private var timer: Timer?
 
     func start() {
@@ -192,6 +194,35 @@ final class Model: ObservableObject {
             for pid in g.pids { kill(pid, SIGTERM) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.refresh() }
+    }
+
+    func purge() {
+        guard !purging else { return }
+        purging = true
+        message = nil
+        let before = readMemStats()
+        Task.detached {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            p.arguments = ["-e", """
+                do shell script "/usr/sbin/purge" with prompt "RAM Cleaner veut purger le cache mémoire." with administrator privileges
+                """]
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            var ok = false
+            do { try p.run(); p.waitUntilExit(); ok = p.terminationStatus == 0 } catch {}
+            let succeeded = ok
+            await MainActor.run {
+                self.purging = false
+                self.refresh()
+                if succeeded {
+                    let freed = before.cached > self.mem.cached ? before.cached - self.mem.cached : 0
+                    self.message = "Cache libéré : \(fmt(freed))"
+                } else {
+                    self.message = "Purge annulée"
+                }
+            }
+        }
     }
 }
 
@@ -339,6 +370,16 @@ struct ContentView: View {
             Divider()
 
             HStack(spacing: 8) {
+                Button {
+                    model.purge()
+                } label: {
+                    Label(model.purging ? "Purge en cours…" : "Purger le cache", systemImage: "sparkles")
+                }
+                .disabled(model.purging)
+
+                if let message = model.message {
+                    Text(message).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                }
                 Spacer()
                 Button("Fermer l'app") { NSApp.terminate(nil) }
                     .buttonStyle(.plain)
