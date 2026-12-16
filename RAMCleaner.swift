@@ -405,87 +405,61 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Logo (une barrette de RAM qui brille)
+// MARK: - Logo (jauge mémoire autour d'une puce)
 
-/// Étoile à quatre branches.
-struct Sparkle: Shape {
-    func path(in r: CGRect) -> Path {
-        let c = CGPoint(x: r.midX, y: r.midY)
-        let tips = [
-            CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.maxX, y: r.midY),
-            CGPoint(x: r.midX, y: r.maxY), CGPoint(x: r.minX, y: r.midY),
-        ]
-        var p = Path()
-        p.move(to: tips[0])
-        for i in 1...4 {
-            let a = tips[(i - 1) % 4], b = tips[i % 4]
-            let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-            p.addQuadCurve(to: b, control: CGPoint(x: c.x + (mid.x - c.x) * 0.16, y: c.y + (mid.y - c.y) * 0.16))
-        }
-        p.closeSubpath()
-        return p
-    }
-}
+/// Puce vue de dessus, avec trois broches par côté.
+struct Chip: View {
+    var size: CGFloat
+    var tint: Color
+    var core: Color
 
-struct RamStick: View {
     var body: some View {
-        ZStack(alignment: .top) {
-            // Contacts dorés, avec le détrompeur
-            HStack(spacing: 10) {
-                ForEach(0..<15, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Color(red: 1, green: 0.84, blue: 0.35), Color(red: 0.96, green: 0.62, blue: 0.1)],
-                            startPoint: .top, endPoint: .bottom))
-                        .frame(width: 24, height: 64)
-                        .opacity(i == 9 ? 0 : 1)
+        let pinWidth = size * 0.115, pinLength = size * 0.17, step = size * 0.27
+        ZStack {
+            VStack(spacing: step - pinWidth) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Capsule().fill(tint).frame(width: size + 2 * pinLength, height: pinWidth)
                 }
             }
-            .offset(y: 200)
-
-            RoundedRectangle(cornerRadius: 32, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [.white, Color(red: 0.86, green: 0.9, blue: 1)],
-                    startPoint: .top, endPoint: .bottom))
-                .frame(width: 580, height: 230)
-
-            HStack(spacing: 30) {
-                ForEach(0..<4, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Color(red: 0.24, green: 0.22, blue: 0.62), Color(red: 0.14, green: 0.12, blue: 0.42)],
-                            startPoint: .top, endPoint: .bottom))
-                        .frame(width: 100, height: 122)
+            HStack(spacing: step - pinWidth) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Capsule().fill(tint).frame(width: pinWidth, height: size + 2 * pinLength)
                 }
             }
-            .offset(y: 46)
+            RoundedRectangle(cornerRadius: size * 0.21, style: .continuous)
+                .fill(tint).frame(width: size, height: size)
+            RoundedRectangle(cornerRadius: size * 0.1, style: .continuous)
+                .fill(core).frame(width: size * 0.46, height: size * 0.46)
         }
-        .frame(width: 580, height: 270, alignment: .top)
     }
 }
 
 struct IconView: View {
     var body: some View {
+        let mint = Color(red: 0.30, green: 0.92, blue: 0.66)
+        let mintDeep = Color(red: 0.10, green: 0.72, blue: 0.56)
+        let ink = Color(red: 0.09, green: 0.09, blue: 0.11)
+        let diameter: CGFloat = 480, thickness: CGFloat = 86, fill = 0.70
+
         ZStack {
             RoundedRectangle(cornerRadius: 185, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [Color(red: 0.2, green: 0.62, blue: 1), Color(red: 0.4, green: 0.2, blue: 0.88)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
-            // Reflet doux en haut
-            RoundedRectangle(cornerRadius: 185, style: .continuous)
-                .fill(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center))
+                .fill(LinearGradient(colors: [Color(white: 0.2), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
 
-            RamStick()
-                .rotationEffect(.degrees(-16))
-                .shadow(color: Color(red: 0.1, green: 0.05, blue: 0.35).opacity(0.45), radius: 28, y: 22)
-                .offset(x: -22, y: 78)
+            Circle()
+                .stroke(Color.white.opacity(0.10), lineWidth: thickness)
+                .frame(width: diameter, height: diameter)
+            // Les arrêts doublés gardent la bonne couleur sous les extrémités arrondies.
+            Circle()
+                .trim(from: 0, to: fill)
+                .stroke(AngularGradient(stops: [
+                    .init(color: mint, location: 0), .init(color: mintDeep, location: fill),
+                    .init(color: mintDeep, location: 0.85), .init(color: mint, location: 0.85),
+                    .init(color: mint, location: 1),
+                ], center: .center), style: StrokeStyle(lineWidth: thickness, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .frame(width: diameter, height: diameter)
 
-            Sparkle().fill(.white)
-                .frame(width: 210, height: 210).offset(x: 222, y: -252)
-            Sparkle().fill(.white.opacity(0.9))
-                .frame(width: 96, height: 96).offset(x: 62, y: -292)
-            Sparkle().fill(.white.opacity(0.8))
-                .frame(width: 64, height: 64).offset(x: -300, y: -130)
+            Chip(size: 150, tint: .white, core: ink)
         }
         .frame(width: 824, height: 824)
         .frame(width: 1024, height: 1024)
