@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Darwin
 
 // MARK: - Mémoire système
@@ -51,6 +51,106 @@ func readMemStats() -> MemStats {
     return s
 }
 
+// MARK: - Processus
+
+struct ProcGroup: Identifiable {
+    let id: String
+    var name: String
+    var detail: String = ""
+    var bytes: UInt64 = 0
+    var pids: [pid_t] = []
+    var icon: NSImage?
+    var app: NSRunningApplication?
+    var canQuit = true
+}
+
+private var iconCache: [String: NSImage] = [:]
+
+private func allPids() -> [pid_t] {
+    let n = proc_listallpids(nil, 0)
+    guard n > 0 else { return [] }
+    var pids = [pid_t](repeating: 0, count: Int(n) + 128)
+    let got = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+    return pids.prefix(Int(max(got, 0))).filter { $0 > 0 }
+}
+
+private func footprint(_ pid: pid_t) -> UInt64? {
+    var ri = rusage_info_v4()
+    let r = withUnsafeMutablePointer(to: &ri) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+        }
+    }
+    return r == 0 ? ri.ri_phys_footprint : nil
+}
+
+private func execPath(_ pid: pid_t) -> String? {
+    var buf = [CChar](repeating: 0, count: 4096)
+    return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : nil
+}
+
+private func bsdInfo(_ pid: pid_t) -> proc_bsdinfo? {
+    var bsd = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, size) == size ? bsd : nil
+}
+
+/// Processus de l'utilisateur, regroupés par application, triés par mémoire.
+func topProcesses(limit: Int) -> [ProcGroup] {
+    let me = getpid()
+    let uid = getuid()
+    var appByPath: [String: NSRunningApplication] = [:]
+    for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular {
+        if let p = a.bundleURL?.path { appByPath[p] = a }
+    }
+
+    var groups: [String: ProcGroup] = [:]
+    for pid in allPids() where pid != me {
+        guard let bsd = bsdInfo(pid), bsd.pbi_uid == uid,
+              let bytes = footprint(pid), bytes > 0,
+              let path = execPath(pid) else { continue }
+        let exe = (path as NSString).lastPathComponent
+        if exe == "loginwindow" { continue }
+
+        let key: String
+        var g: ProcGroup
+
+        if let r = path.range(of: ".app/") {
+            let bundle = String(path[..<r.upperBound].dropLast())
+            key = bundle
+            if let existing = groups[key] {
+                g = existing
+            } else {
+                var name = ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
+                if bundle.contains("/Claude/claude-code") { name = "Claude Code (app Claude)" }
+                g = ProcGroup(id: key, name: name)
+                g.app = appByPath[bundle]
+                if iconCache[bundle] == nil { iconCache[bundle] = NSWorkspace.shared.icon(forFile: bundle) }
+                g.icon = iconCache[bundle]
+            }
+        } else {
+            key = "pid:\(pid)"
+            g = ProcGroup(id: key, name: exe)
+        }
+
+        if path.hasPrefix("/System/") || path.hasPrefix("/usr/libexec/") || path.hasPrefix("/usr/sbin/") {
+            g.canQuit = false
+        }
+        g.bytes += bytes
+        g.pids.append(pid)
+        groups[key] = g
+    }
+
+    return groups.values
+        .sorted { $0.bytes > $1.bytes }
+        .prefix(limit)
+        .map { g in
+            var g = g
+            if g.detail.isEmpty, g.pids.count > 1 { g.detail = "\(g.pids.count) processus" }
+            return g
+        }
+}
+
 // MARK: - Format
 
 func fmt(_ bytes: UInt64) -> String {
@@ -68,5 +168,8 @@ enum Main {
     static func main() {
         let m = readMemStats()
         print("Utilisée \(fmt(m.used)) / \(fmt(m.total))  apps=\(fmt(m.app)) système=\(fmt(m.wired)) compressée=\(fmt(m.compressed)) cache=\(fmt(m.cached)) swap=\(fmt(m.swapUsed)) pression=\(m.pressure)")
+        for g in topProcesses(limit: 15) {
+            print("\(fmt(g.bytes))\t\(g.name)\t\(g.detail)\t\(g.canQuit ? "" : "[système]")")
+        }
     }
 }
